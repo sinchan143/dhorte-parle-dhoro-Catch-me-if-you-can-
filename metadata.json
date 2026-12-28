@@ -1,0 +1,6 @@
+{
+  "name": "ধরতে পারলে ধর! — Dhorte Parle Dhoro",
+  "description": "A nostalgic 3D endless-runner set in 1980s and 1990s Kolkata. Eat iconic Bengali street foods, dodge trams and Ambassador taxis, and outrun angry shopkeepers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
