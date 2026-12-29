@@ -9,6 +9,7 @@ import { KolkataAudio } from './audio';
 import {
   ArticulatedCharacter,
   CharacterAnimState,
+  createBossShopkeeper,
   createPlayableCharacter,
   createShopkeeper,
 } from './models/characters';
@@ -28,6 +29,16 @@ import {
   SEGMENT_LEN,
   SEGMENTS_VISIBLE,
 } from './world/roadSpline';
+import { buildFoodTrailHudState, getFoodTrailChallenge } from './foodTrail';
+import {
+  BOSS_CHASE_TARGET_DISTANCE,
+  BOSS_NARROW_ESCAPE_LINES,
+  BOSS_PROFILE,
+  BOSS_STUMBLE_LINES,
+  buildBossChaseHudState,
+  evaluateBossEscapeAchievements,
+  getBossWaveForDistance,
+} from './bossChase';
 import {
   ActivePowerUpState,
   CharacterId,
@@ -36,6 +47,7 @@ import {
   FOOD_LIST,
   FoodConfig,
   FoodId,
+  GameMode,
   GameScreen,
   HudSnapshot,
   LANE_WIDTH,
@@ -132,6 +144,16 @@ export class KolkataRunnerEngine {
   private obstaclePool: Map<ObstacleKind, Array<ObstacleEntity & { beaconRef?: THREE.Mesh | null }>> = new Map();
   private lastWindowMinIdx = Number.NaN;
   private collectibles: Array<CollectibleItem & { sPos: number; magnetPull?: boolean }> = [];
+  private collectingAnims: Array<{
+    mesh: THREE.Group;
+    age: number;
+    duration: number;
+    startScale: number;
+    startY: number;
+    startX: number;
+    startZ: number;
+  }> = [];
+  private lastCoinPopupAt = -1;
   private particles: BurstParticle[] = [];
   private ringPulses: RingPulse[] = [];
   private speedStreaks: SpeedStreak[] = [];
@@ -151,6 +173,7 @@ export class KolkataRunnerEngine {
   private playerProtectMesh!: THREE.Mesh;
   private shopkeeperRigs: Map<string, ArticulatedCharacter> = new Map();
   private shopkeeperGltfCtrls: Map<string, GltfAnimationController> = new Map();
+  private bossShopkeeperRig!: ArticulatedCharacter;
   private activeShopkeeperRig!: ArticulatedCharacter;
   private activePursuer: ShopkeeperConfig = SHOPKEEPER_LIST[0];
 
@@ -158,7 +181,10 @@ export class KolkataRunnerEngine {
   private characterId: CharacterId = 'bappa';
   private costumeId: CostumeId = 'classic';
   private companionCostumeId: CostumeId = 'classic';
+  private gameMode: GameMode = 'normal';
   private bestScore = 0;
+  private foodTrailBestScore = 0;
+  private bossChaseBestScore = 0;
   private screen: GameScreen = 'menu';
 
   private frameId = 0;
@@ -215,10 +241,21 @@ export class KolkataRunnerEngine {
   private caughtReason = '';
   private lastMultiplier = 1;
   private victoryBurstTimer = 0;
-  private camLookTarget = new THREE.Vector3(0, 0.9, -6);
+  private trailStageIndex = 1;
+  private trailCollected: Set<FoodId> = new Set();
+  private trailCompletedThisRun = 0;
+  private trailFoodsSinceTarget = 0;
+  private bossWaveIndex = 1;
+  private bossEscapesCount = 0;
+  private bossNarrowEscapes = 0;
+  private bossStumbles = 0;
+  private bossVictory = false;
+  private bossLine: string = BOSS_PROFILE.catchLine;
+  private bossAchievements: string[] = [];
+  private camLookTarget = new THREE.Vector3(0, 1.05, -13.5);
   private camBaseX = 0;
-  private camBaseY = 2.28;
-  private camBaseZ = 4.25;
+  private camBaseY = 3.25;
+  private camBaseZ = 5.65;
   private static readonly EMPTY_POPUPS: Array<{
     id: number;
     text: string;
@@ -329,11 +366,11 @@ export class KolkataRunnerEngine {
     this.scene.environmentIntensity = 0.48;
     envScene.dispose();
 
-    this.camera = new THREE.PerspectiveCamera(55, width / height, 0.15, 220);
-    this.camera.position.set(0, 2.48, 4.85);
+    this.camera = new THREE.PerspectiveCamera(60, width / height, 0.15, 220);
+    this.camera.position.set(0, 3.25, 5.65);
     this.camBaseX = 0;
-    this.camBaseY = 2.48;
-    this.camBaseZ = 4.85;
+    this.camBaseY = 3.25;
+    this.camBaseZ = 5.65;
 
     // Clean neutral daylight-balanced lighting rig (natural shadows & authentic colours, zero yellow cast)
     this.hemiLight = new THREE.HemisphereLight(loc.hemiSky, loc.hemiGround, loc.isEvening ? 0.68 : 0.78);
@@ -385,6 +422,12 @@ export class KolkataRunnerEngine {
     this.activePursuer = SHOPKEEPER_LIST[0];
     this.activeShopkeeperRig = this.shopkeeperRigs.get(this.activePursuer.id)!;
     this.activeShopkeeperRig.root.visible = true;
+
+    // Dedicated imposing Boss Shopkeeper rig ("Boro Kaku") used strictly in Boss Chase mode
+    this.bossShopkeeperRig = createBossShopkeeper(this.texLib);
+    this.bossShopkeeperRig.root.rotation.y = Math.PI;
+    this.bossShopkeeperRig.root.visible = false;
+    this.scene.add(this.bossShopkeeperRig.root);
     this.activeShopkeeperRig.root.position.set(1.05, 0, 2.25);
 
     // Build initial player character
@@ -732,6 +775,11 @@ export class KolkataRunnerEngine {
       this.worldGroup.remove(this.collectibles[i].mesh);
     }
     this.collectibles.length = 0;
+    for (let i = 0; i < this.collectingAnims.length; i++) {
+      this.worldGroup.remove(this.collectingAnims[i].mesh);
+    }
+    this.collectingAnims.length = 0;
+    this.lastCoinPopupAt = -1;
     this.popups.length = 0;
     this.lastWindowMinIdx = Number.NaN;
   }
@@ -802,6 +850,18 @@ export class KolkataRunnerEngine {
     this.bestScore = Math.max(0, Math.round(score));
   }
 
+  public setFoodTrailBestScore(score: number): void {
+    this.foodTrailBestScore = Math.max(0, Math.round(score));
+  }
+
+  public setBossChaseBestScore(score: number): void {
+    this.bossChaseBestScore = Math.max(0, Math.round(score));
+  }
+
+  public getGameMode(): GameMode {
+    return this.gameMode;
+  }
+
   public setCharacterPreviewPose(pose: CharacterAnimState): void {
     this.charPreviewPose = pose;
   }
@@ -842,6 +902,11 @@ export class KolkataRunnerEngine {
         this.menuCompanionRig.root.position.set(1.22, 0, -0.35);
         this.menuCompanionRig.root.rotation.y = -0.22;
       }
+      this.bossShopkeeperRig.root.visible = false;
+      this.activeShopkeeperRig = this.shopkeeperRigs.get(this.activePursuer.id)!;
+      this.shopkeeperRigs.forEach((rig, id) => {
+        rig.root.visible = id === this.activePursuer.id;
+      });
       this.activeShopkeeperRig.root.visible = true;
       this.activeShopkeeperRig.root.position.set(0.7, 0, -4.4);
       this.activeShopkeeperRig.root.rotation.y = 0.08;
@@ -859,6 +924,7 @@ export class KolkataRunnerEngine {
       this.targetCharPreviewYaw = 0.24;
       this.charPreviewPose = 'idle';
       if (this.menuCompanionRig) this.menuCompanionRig.root.visible = false;
+      this.bossShopkeeperRig.root.visible = false;
       this.activeShopkeeperRig.root.visible = false;
     } else if (next === 'paused') {
       this.audio.setPaused(true);
@@ -888,7 +954,8 @@ export class KolkataRunnerEngine {
     this.renderer.shadowMap.needsUpdate = true;
   }
 
-  public startGame(): void {
+  public startGame(mode?: GameMode): void {
+    if (mode) this.gameMode = mode;
     this.audio.unlock();
     this.audio.setMusicState('gameplay');
     this.audio.setChaseIntensity(0.25);
@@ -945,6 +1012,17 @@ export class KolkataRunnerEngine {
     this.caughtReason = '';
     this.lastMultiplier = 1;
     this.victoryBurstTimer = 0;
+    this.trailStageIndex = 1;
+    this.trailCollected.clear();
+    this.trailCompletedThisRun = 0;
+    this.trailFoodsSinceTarget = 0;
+    this.bossWaveIndex = 1;
+    this.bossEscapesCount = 0;
+    this.bossNarrowEscapes = 0;
+    this.bossStumbles = 0;
+    this.bossVictory = false;
+    this.bossAchievements = [];
+    this.bossLine = getBossWaveForDistance(0).bossLine;
     if (this.menuCompanionRig) this.menuCompanionRig.root.visible = false;
 
     this.magnetTimer = 0;
@@ -953,12 +1031,32 @@ export class KolkataRunnerEngine {
     this.doubleTimer = 0;
     this.protectTimer = 0;
 
-    // Pick a humorous pursuer shopkeeper
-    this.activePursuer = SHOPKEEPER_LIST[Math.floor(Math.random() * SHOPKEEPER_LIST.length)];
-    this.shopkeeperRigs.forEach((rig, id) => {
-      rig.root.visible = id === this.activePursuer.id;
-    });
-    this.activeShopkeeperRig = this.shopkeeperRigs.get(this.activePursuer.id)!;
+    if (this.gameMode === 'boss_chase') {
+      // Dedicated Boss Chase pursuer: Boro Kaku!
+      this.activePursuer = {
+        id: 'kachuri_kaku',
+        name: BOSS_PROFILE.name,
+        bengaliName: BOSS_PROFILE.bengaliName,
+        specialty: BOSS_PROFILE.title,
+        catchphrase: BOSS_PROFILE.catchLine,
+      };
+      this.shopkeeperRigs.forEach((rig) => {
+        rig.root.visible = false;
+      });
+      this.bossShopkeeperRig.root.visible = true;
+      this.activeShopkeeperRig = this.bossShopkeeperRig;
+      this.chaseDistance = 54;
+      this.toastText = 'Boss Chase! Escape 1000m from Boro Kaku!';
+      this.toastTimer = 2.8;
+    } else {
+      // Pick a humorous pursuer shopkeeper for Normal Play / Food Trail
+      this.bossShopkeeperRig.root.visible = false;
+      this.activePursuer = SHOPKEEPER_LIST[Math.floor(Math.random() * SHOPKEEPER_LIST.length)];
+      this.shopkeeperRigs.forEach((rig, id) => {
+        rig.root.visible = id === this.activePursuer.id;
+      });
+      this.activeShopkeeperRig = this.shopkeeperRigs.get(this.activePursuer.id)!;
+    }
 
     this.playerRig.root.position.set(0, 0, 0);
     this.playerRig.root.rotation.y = Math.PI;
@@ -1052,10 +1150,19 @@ export class KolkataRunnerEngine {
     }
   }
 
-  private spawnFoodItem(lane: number, sPos: number, y: number, food: FoodConfig): void {
+  private spawnFoodItem(
+    lane: number,
+    sPos: number,
+    y: number,
+    food: FoodConfig,
+    requireClearLane = false,
+  ): void {
+    if (requireClearLane && !this.isCollectibleLaneClear(lane, sPos, 1.35)) return;
     const loc = LOCATION_CONFIGS[this.locationId];
     const sp = sampleRoad(sPos, loc);
-    const mesh = createFoodModel(food.id, this.texLib);
+    const mesh = createFoodModel(food.id, this.texLib, this.maxAniso);
+    mesh.scale.setScalar(1.24);
+    mesh.rotation.x = 0.14;
     mesh.position.set(sp.x + getLaneOffset(lane, sPos, loc), y, -sPos);
     this.worldGroup.add(mesh);
     this.collectibles.push({
@@ -1070,10 +1177,18 @@ export class KolkataRunnerEngine {
     });
   }
 
-  private spawnCoin(lane: number, sPos: number, y: number): void {
+  private spawnCoin(
+    lane: number,
+    sPos: number,
+    y: number,
+    requireClearLane = false,
+  ): void {
+    if (requireClearLane && !this.isCollectibleLaneClear(lane, sPos, 1.3)) return;
     const loc = LOCATION_CONFIGS[this.locationId];
     const sp = sampleRoad(sPos, loc);
-    const mesh = createCoinModel();
+    const mesh = createCoinModel(this.maxAniso);
+    mesh.scale.setScalar(1.0);
+    mesh.rotation.x = 0;
     mesh.position.set(sp.x + getLaneOffset(lane, sPos, loc), y, -sPos);
     this.worldGroup.add(mesh);
     this.collectibles.push({
@@ -1090,15 +1205,17 @@ export class KolkataRunnerEngine {
   private spawnPowerUp(lane: number, sPos: number, id: PowerUpId): void {
     const loc = LOCATION_CONFIGS[this.locationId];
     const sp = sampleRoad(sPos, loc);
-    const mesh = createPowerUpModel(id);
-    mesh.position.set(sp.x + getLaneOffset(lane, sPos, loc), 0.85, -sPos);
+    const mesh = createPowerUpModel(id, this.maxAniso);
+    mesh.scale.setScalar(1.06);
+    mesh.rotation.x = 0.08;
+    mesh.position.set(sp.x + getLaneOffset(lane, sPos, loc), 0.88, -sPos);
     this.worldGroup.add(mesh);
     this.collectibles.push({
       kind: 'powerup',
       powerUp: id,
       mesh,
       lane,
-      baseY: 0.85,
+      baseY: 0.88,
       phase: Math.random() * Math.PI * 2,
       active: true,
       sPos,
@@ -1271,6 +1388,20 @@ export class KolkataRunnerEngine {
   }
 
   private pickFood(): FoodConfig {
+    // In Kolkata Food Trail mode, fairly weight & guarantee needed target foods so challenges stay exciting
+    if (this.gameMode === 'food_trail') {
+      const challenge = getFoodTrailChallenge(this.trailStageIndex);
+      const needed = challenge.targetFoods.filter((fid) => !this.trailCollected.has(fid));
+      if (needed.length > 0 && (this.trailFoodsSinceTarget >= 3 || Math.random() < 0.52)) {
+        const chosenId = needed[Math.floor(Math.random() * needed.length)];
+        const found = FOOD_LIST.find((f) => f.id === chosenId);
+        if (found) {
+          this.trailFoodsSinceTarget = 0;
+          return found;
+        }
+      }
+      this.trailFoodsSinceTarget += 1;
+    }
     if (Math.random() < 0.06) return FOOD_LIST[FOOD_LIST.length - 1];
     const common = FOOD_LIST.slice(0, -1);
     return common[Math.floor(Math.random() * common.length)];
@@ -1319,23 +1450,34 @@ export class KolkataRunnerEngine {
         this.spawnObstacle(Math.random() < 0.5 ? 'construction' : 'vendor_stall', lane, s);
         const safe = (lane + 1) % 3;
         for (let i = 0; i < 3; i++) {
-          this.spawnCoin(safe, s - 2 + i * 2.5, 0.72);
+          this.spawnCoin(safe, s - 2 + i * 2.5, 0.72, true);
         }
-        this.spawnFoodItem(safe, s + 5.8, 0.46, this.pickFood());
+        this.spawnFoodItem(safe, s + 5.8, 0.46, this.pickFood(), true);
       }
       this.spawnSCursor += Math.max(24, this.speed * 1.45) + Math.random() * 4;
       return;
     }
 
     // Named non-repeating pattern deck — ALWAYS guarantees at least 1 unobstructed safe lane!
-    const deck: string[] = [
-      'jump_and_vehicle',
-      'slide_awning',
-      'bazaar_weave',
-      'kolkata_traffic',
-      'construction_zone',
-      'crossing_life',
-    ];
+    const deck: string[] =
+      this.gameMode === 'boss_chase'
+        ? [
+            'jump_and_vehicle',
+            'slide_awning',
+            'kolkata_traffic',
+            'bazaar_weave',
+            'construction_zone',
+            'jump_and_vehicle',
+            'kolkata_traffic',
+          ]
+        : [
+            'jump_and_vehicle',
+            'slide_awning',
+            'bazaar_weave',
+            'kolkata_traffic',
+            'construction_zone',
+            'crossing_life',
+          ];
     if (loc.hasTrams) deck.push('tram_corridor');
     const available = deck.filter((id) => id !== this.lastPatternId);
     const chosen = available[Math.floor(Math.random() * available.length)];
@@ -1353,9 +1495,9 @@ export class KolkataRunnerEngine {
         );
       }
       for (let i = 0; i < 4; i++) {
-        this.spawnCoin(safeLane, s - 3 + i * 2.7, 0.72);
+        this.spawnCoin(safeLane, s - 3 + i * 2.7, 0.72, true);
       }
-      this.spawnFoodItem(safeLane, s + 8.5, 0.45, this.pickFood());
+      this.spawnFoodItem(safeLane, s + 8.5, 0.45, this.pickFood(), true);
     } else if (chosen === 'jump_and_vehicle') {
       const lane = Math.floor(Math.random() * 3);
       const kind: ObstacleKind =
@@ -1392,7 +1534,7 @@ export class KolkataRunnerEngine {
         this.spawnObstacle(kindB, occB, s + 4.5);
       }
       for (let i = 0; i < 3; i++) {
-        this.spawnFoodItem(safe, s - 1 + i * 3.1, 0.45, this.pickFood());
+        this.spawnFoodItem(safe, s - 1 + i * 3.1, 0.45, this.pickFood(), true);
       }
     } else if (chosen === 'kolkata_traffic') {
       const lane = Math.random() < 0.5 ? 0 : 2;
@@ -1404,7 +1546,7 @@ export class KolkataRunnerEngine {
       const safe = lane === 0 ? 2 : 0;
       this.spawnObstacle(Math.random() < 0.5 ? 'basket' : 'handcart', 1, s + 8.0);
       for (let i = 0; i < 3; i++) {
-        this.spawnFoodItem(safe, s - 1 + i * 3.4, 0.45, this.pickFood());
+        this.spawnFoodItem(safe, s - 1 + i * 3.4, 0.45, this.pickFood(), true);
       }
     } else if (chosen === 'construction_zone') {
       const safe = Math.floor(Math.random() * 3);
@@ -1419,16 +1561,16 @@ export class KolkataRunnerEngine {
         this.spawnObstacle(sideKind, occB, s + 4.2);
       }
       for (let i = 0; i < 3; i++) {
-        this.spawnCoin(safe, s - 1 + i * 2.8, 0.72);
+        this.spawnCoin(safe, s - 1 + i * 2.8, 0.72, true);
       }
     } else {
       // crossing_life: Crossing street dog / pedestrian + generous escape coins
       this.spawnObstacle(Math.random() < 0.45 ? 'street_dog' : 'pedestrian', 1, s);
       const lane = Math.floor(Math.random() * 3);
       for (let i = 0; i < 4; i++) {
-        this.spawnCoin(lane, s - 2 + i * 2.5, 0.72);
+        this.spawnCoin(lane, s - 2 + i * 2.5, 0.72, true);
       }
-      this.spawnFoodItem((lane + 1) % 3, s + 5, 0.45, this.pickFood());
+      this.spawnFoodItem((lane + 1) % 3, s + 5, 0.45, this.pickFood(), true);
     }
 
     // Power-up spawn strictly on a verified unobstructed lane!
@@ -1444,7 +1586,16 @@ export class KolkataRunnerEngine {
     }
 
     const minReactionGap = Math.max(17.5, this.speed * 0.92);
-    const gap = Math.max(minReactionGap, 24.5 - difficulty * 4.5 + Math.random() * 4.5);
+    const gapScale =
+      this.gameMode === 'food_trail'
+        ? getFoodTrailChallenge(this.trailStageIndex).gapScale
+        : this.gameMode === 'boss_chase'
+          ? getBossWaveForDistance(this.distance).gapScale
+          : 1;
+    const gap = Math.max(
+      minReactionGap,
+      (24.5 - difficulty * 4.5 + Math.random() * 4.5) * gapScale,
+    );
     this.spawnSCursor += gap;
   }
 
@@ -1522,13 +1673,33 @@ export class KolkataRunnerEngine {
     this.shakeTimer = Math.max(this.shakeTimer, duration);
   }
 
-  private handleGameOver(reason: string): void {
+  private handleBossVictory(): void {
+    this.bossVictory = true;
+    this.bossLine = BOSS_PROFILE.victoryLine;
+    this.score += 1000;
+    this.bossEscapesCount += 1;
+    this.handleGameOver(BOSS_PROFILE.victoryLine, true);
+  }
+
+  private handleGameOver(reason: string, victory = false): void {
     this.screen = 'gameover';
     this.caughtReason = reason;
+    if (this.gameMode === 'boss_chase') {
+      this.bossVictory = victory;
+      this.bossLine = victory ? BOSS_PROFILE.victoryLine : BOSS_PROFILE.catchLine;
+      this.bossAchievements = evaluateBossEscapeAchievements({
+        distance: this.distance,
+        victory,
+        narrowEscapes: this.bossNarrowEscapes,
+        waveReached: this.bossWaveIndex,
+        stumbles: this.bossStumbles,
+      });
+    }
     this.audio.setMusicState('menu');
     this.audio.setChaseIntensity(0);
-    this.triggerShake(0.32, 0.28);
+    if (!victory) this.triggerShake(0.32, 0.28);
     const result = this.callbacks.onRunFinished({
+      mode: this.gameMode,
       score: Math.round(this.score),
       distance: this.distance,
       foods: this.foodsCollected,
@@ -1537,6 +1708,9 @@ export class KolkataRunnerEngine {
       obstaclesDodged: this.obstaclesDodged,
       maxCombo: this.maxCombo,
       foodCombos: this.foodCombosCount,
+      foodTrailCompleted: this.trailCompletedThisRun,
+      bossChaseVictory: victory,
+      bossChaseEscapes: this.bossEscapesCount,
       powerUpsUsed: this.powerUpsUsed,
       comboBonusPoints: this.comboBonusPoints,
       characterId: this.characterId,
@@ -1544,10 +1718,16 @@ export class KolkataRunnerEngine {
       topFoodPoints: this.topFoodPoints,
       foodCounts: { ...this.foodCounts },
     });
-    this.isNewHighScore = result.isNewHighScore;
+    this.isNewHighScore = result.isNewHighScore || victory;
     this.unlockedThisRun = result.unlockedLabels;
     this.score += result.bonusPoints;
-    this.bestScore = Math.max(this.bestScore, Math.round(this.score));
+    if (this.gameMode === 'food_trail') {
+      this.foodTrailBestScore = Math.max(this.foodTrailBestScore, Math.round(this.score));
+    } else if (this.gameMode === 'boss_chase') {
+      this.bossChaseBestScore = Math.max(this.bossChaseBestScore, Math.round(this.score));
+    } else {
+      this.bestScore = Math.max(this.bestScore, Math.round(this.score));
+    }
     if (this.isNewHighScore) {
       this.audio.playVictory();
       this.victoryBurstTimer = 0.25;
@@ -1571,8 +1751,14 @@ export class KolkataRunnerEngine {
       return;
     }
 
-    // Smooth accessible-to-intense difficulty progression
-    const targetBaseSpeed = Math.min(28.0, 13.2 + this.distance * 0.0082);
+    // Smooth accessible-to-intense difficulty progression per active mode
+    const speedScale =
+      this.gameMode === 'food_trail'
+        ? getFoodTrailChallenge(this.trailStageIndex).speedScale
+        : this.gameMode === 'boss_chase'
+          ? getBossWaveForDistance(this.distance).speedScale
+          : 1;
+    const targetBaseSpeed = Math.min(28.5, (13.2 + this.distance * 0.0082) * speedScale);
     const boostAdd = this.speedBoostTimer > 0 ? 9.8 : 0;
     this.speed = THREE.MathUtils.damp(this.speed, targetBaseSpeed + boostAdd, 3.2, dt);
 
@@ -1710,22 +1896,55 @@ export class KolkataRunnerEngine {
     );
     this.playerGltfCtrl?.update(dt, pState, this.speed);
 
-    // Update shopkeeper chase distance & align along the road curve behind player
-    const targetChaseDrift = this.speedBoostTimer > 0 ? 18 : -1.2;
+    // Update shopkeeper / Boro Kaku boss chase distance, wave escalation & victory check
+    let targetChaseDrift = this.speedBoostTimer > 0 ? 18 : -1.2;
+    if (this.gameMode === 'boss_chase') {
+      const wave = getBossWaveForDistance(this.distance);
+      if (wave.index > this.bossWaveIndex) {
+        this.bossWaveIndex = wave.index;
+        this.bossEscapesCount += 1;
+        this.bossLine = wave.bossLine;
+        if (wave.clearBonus > 0) {
+          this.score += wave.clearBonus;
+          this.comboBonusPoints += wave.clearBonus;
+          this.chaseDistance = Math.min(92, this.chaseDistance + 12);
+          this.toastText = `Wave ${wave.index}: ${wave.label}! +${wave.clearBonus}`;
+          this.toastTimer = 2.4;
+          this.audio.playPowerUp();
+          this.spawnRingPulse(this.playerX, 0.4, 0, '#FF8A65', 3.2, 0.55);
+        }
+      }
+      if (this.distance >= BOSS_CHASE_TARGET_DISTANCE) {
+        this.handleBossVictory();
+        return;
+      }
+      targetChaseDrift = this.speedBoostTimer > 0 ? 18 : wave.chaseDrift;
+    }
     this.chaseDistance = THREE.MathUtils.clamp(
       this.chaseDistance + targetChaseDrift * dt,
       20,
       95,
     );
-    // Keep pursuer visibly right behind player inside the closer camera frame!
-    const skZ = THREE.MathUtils.mapLinear(this.chaseDistance, 0, 100, 1.15, 3.65);
+    // Keep pursuer visibly right behind player inside the improved wider camera frame
+    const skZ =
+      this.gameMode === 'boss_chase'
+        ? THREE.MathUtils.mapLinear(this.chaseDistance, 0, 100, 1.15, 3.55)
+        : THREE.MathUtils.mapLinear(this.chaseDistance, 0, 100, 1.25, 4.15);
     const skSp = sampleRoad(Math.max(0, this.distance - skZ), loc);
     const skTargetX = skSp.x - curSample.x + this.playerX;
     const skX = THREE.MathUtils.damp(this.activeShopkeeperRig.root.position.x, skTargetX, 6.5, dt);
     this.activeShopkeeperRig.root.position.set(skX, 0, skZ);
     this.activeShopkeeperRig.root.rotation.y = Math.PI + skSp.yaw;
     this.activeShopkeeperRig.update(dt, this.elapsed, 'run', this.speed * 0.96, 0, undefined, urgency);
-    this.shopkeeperGltfCtrls.get(this.activePursuer.id)?.update(dt, 'run', this.speed * 0.96);
+    if (this.gameMode === 'boss_chase') {
+      const bossRing = this.bossShopkeeperRig.root.getObjectByName('boss_ground_ring');
+      if (bossRing) {
+        const pulse = 0.96 + Math.sin(this.elapsed * 5.8) * 0.08;
+        bossRing.scale.set(pulse, pulse, 1);
+      }
+    } else {
+      this.shopkeeperGltfCtrls.get(this.activePursuer.id)?.update(dt, 'run', this.speed * 0.96);
+    }
 
     // Stream continuous curved Kolkata street segments seamlessly!
     this.updateStreetWindow(this.distance);
@@ -1893,6 +2112,10 @@ export class KolkataRunnerEngine {
             this.hitstopTimer = 0.055;
             this.stumbleTimer = 0.4;
             this.invulnTimer = 1.25;
+            if (this.gameMode === 'boss_chase') {
+              this.bossStumbles += 1;
+              this.bossLine = BOSS_STUMBLE_LINES[this.bossStumbles % BOSS_STUMBLE_LINES.length];
+            }
             this.addPopup(this.playerX, 1.9, 0, `${this.activePursuer.name} is closing in!`, '#FF8A65');
           }
         } else if (!obs.nearMissAwarded) {
@@ -1904,8 +2127,15 @@ export class KolkataRunnerEngine {
             this.nearMissCount += 1;
             this.dodgeStreak += 1;
             const mult = this.getScoreMultiplier();
-            const bonus = Math.round(35 * mult);
+            const bossBonus = this.gameMode === 'boss_chase' ? 40 : 0;
+            const bonus = Math.round(35 * mult) + bossBonus;
             this.score += bonus;
+            if (this.gameMode === 'boss_chase') {
+              this.bossNarrowEscapes += 1;
+              this.bossEscapesCount += 1;
+              this.bossLine =
+                BOSS_NARROW_ESCAPE_LINES[this.bossNarrowEscapes % BOSS_NARROW_ESCAPE_LINES.length];
+            }
             this.chaseDistance = Math.min(95, this.chaseDistance + (slidUnder ? 4.5 : 4));
             this.nearMissFovKick = 2.2;
             this.audio.playNearMiss();
@@ -1944,8 +2174,14 @@ export class KolkataRunnerEngine {
         this.nearMissCount += 1;
         this.dodgeStreak += 1;
         const mult = this.getScoreMultiplier();
-        const bonus = Math.round(40 * mult);
+        const bonus = Math.round(40 * mult) + (this.gameMode === 'boss_chase' ? 40 : 0);
         this.score += bonus;
+        if (this.gameMode === 'boss_chase') {
+          this.bossNarrowEscapes += 1;
+          this.bossEscapesCount += 1;
+          this.bossLine =
+            BOSS_NARROW_ESCAPE_LINES[this.bossNarrowEscapes % BOSS_NARROW_ESCAPE_LINES.length];
+        }
         this.chaseDistance = Math.min(95, this.chaseDistance + 5.5);
         this.nearMissFovKick = 2.8;
         this.audio.playNearMiss();
@@ -1982,11 +2218,21 @@ export class KolkataRunnerEngine {
       const relS = item.sPos - this.distance;
       const isp = sampleRoad(item.sPos, loc);
 
-      item.phase += dt * 3.4;
-      item.mesh.rotation.y += dt * (item.kind === 'coin' ? 3.2 : 1.7);
+      item.phase += dt * 3.2;
+      if (item.kind === 'coin') {
+        item.mesh.rotation.y += dt * 3.8;
+        const glint = item.mesh.userData.coinGlint as THREE.Object3D | undefined;
+        if (glint) glint.rotation.z -= dt * 4.5;
+      } else if (item.kind === 'powerup') {
+        item.mesh.rotation.y += dt * 2.1;
+        const orbit = item.mesh.userData.orbitGroup as THREE.Object3D | undefined;
+        if (orbit) orbit.rotation.y += dt * 2.9;
+      } else {
+        item.mesh.rotation.y += dt * 1.45;
+      }
 
       let worldItemX = isp.x - curSample.x + getLaneOffset(item.lane, item.sPos, loc);
-      let worldItemY = item.baseY + Math.sin(item.phase) * 0.14;
+      let worldItemY = item.baseY + Math.sin(item.phase) * 0.13;
 
       if (
         this.magnetTimer > 0 &&
@@ -2013,10 +2259,18 @@ export class KolkataRunnerEngine {
       const dy = Math.abs(worldItemY - (this.playerY + (this.slideTimer > 0 ? 0.55 : 0.85)));
       const dz = Math.abs(relS);
 
-      if (item.active && dx < 1.05 && dy < 1.25 && dz < 1.1) {
+      if (item.active && dx < 1.1 && dy < 1.28 && dz < 1.15) {
         item.active = false;
         this.collectItem(item, worldItemX, worldItemY, -relS);
-        this.worldGroup.remove(item.mesh);
+        this.collectingAnims.push({
+          mesh: item.mesh,
+          age: 0,
+          duration: 0.22,
+          startScale: item.mesh.scale.x,
+          startY: item.mesh.position.y,
+          startX: item.mesh.position.x,
+          startZ: item.mesh.position.z,
+        });
         this.collectibles.splice(i, 1);
         continue;
       }
@@ -2027,52 +2281,71 @@ export class KolkataRunnerEngine {
       }
     }
 
-    // Closer, immersive third-person runner camera (Bappa & Mili fill ~32% height with crisp road & full 3 lanes!)
-    const lookAheadSp = sampleRoad(this.distance + 12, loc);
+    // Advance snappy collectible pop-and-vanish animations (score/sound already fired instantly)
+    for (let i = this.collectingAnims.length - 1; i >= 0; i--) {
+      const a = this.collectingAnims[i];
+      a.age += dt;
+      const t = Math.min(1, a.age / a.duration);
+      if (t >= 1) {
+        this.worldGroup.remove(a.mesh);
+        this.collectingAnims.splice(i, 1);
+        continue;
+      }
+      const pop = t < 0.35 ? 1 + (t / 0.35) * 0.38 : 1.38 * (1 - (t - 0.35) / 0.65);
+      a.mesh.scale.setScalar(Math.max(0.05, a.startScale * pop));
+      a.mesh.position.y = a.startY + t * 0.72;
+      a.mesh.position.x = a.startX;
+      a.mesh.position.z = a.startZ + t * 0.35;
+      a.mesh.rotation.y += dt * 11;
+    }
+
+    // Balanced third-person runner camera (consistent across all 3 modes!):
+    // Elevated & pulled back just enough to show all 3 lanes & upcoming obstacles early
+    // while keeping Bappa/Mili (~24% viewport height) crisp and recognizable during runs, jumps & slides.
+    const lookAheadSp = sampleRoad(this.distance + 16, loc);
     const curveShiftX = lookAheadSp.x - curSample.x;
 
-    const chaseUrgencyFov = urgency > 0.55 ? (urgency - 0.55) * 3.0 : 0;
+    const chaseUrgencyFov = urgency > 0.55 ? (urgency - 0.55) * 2.4 : 0;
     const targetFov =
-      (this.speedBoostTimer > 0 ? 60.5 : 55 + (this.speed - 13.8) * 0.2) +
-      this.nearMissFovKick * 0.72 +
-      this.collectFovPulse +
+      (this.speedBoostTimer > 0 ? 64.5 : 60 + (this.speed - 13.8) * 0.16) +
+      this.nearMissFovKick * 0.65 +
+      this.collectFovPulse * 0.8 +
       chaseUrgencyFov -
-      this.landingCamDip * 4.5;
+      this.landingCamDip * 3.8;
     const nextFov = THREE.MathUtils.damp(this.camera.fov, targetFov, 5.5, dt);
     if (Math.abs(nextFov - this.camera.fov) > 0.01) {
       this.camera.fov = nextFov;
       this.camera.updateProjectionMatrix();
     }
 
-    const behindSp = sampleRoad(Math.max(0, this.distance - 3.8), loc);
-    const targetCamX = behindSp.x - curSample.x + this.playerX * 0.72;
-    this.camBaseX = THREE.MathUtils.damp(this.camBaseX, targetCamX, 11.5, dt);
-    const targetCamY = 2.28 + this.playerY * 0.52 - this.landingCamDip;
-    this.camBaseY = THREE.MathUtils.damp(this.camBaseY, targetCamY, 9.0, dt);
-    // Subtle dynamic chase framing: pulls slightly tighter when pursuer closes in, widens on speed boost
+    const behindSp = sampleRoad(Math.max(0, this.distance - 4.6), loc);
+    const targetCamX = behindSp.x - curSample.x + this.playerX * 0.64;
+    this.camBaseX = THREE.MathUtils.damp(this.camBaseX, targetCamX, 10.5, dt);
+    const targetCamY = 3.25 + this.playerY * 0.38 - this.landingCamDip * 0.65;
+    this.camBaseY = THREE.MathUtils.damp(this.camBaseY, targetCamY, 8.5, dt);
     const targetCamZ =
-      4.25 + (this.speedBoostTimer > 0 ? 0.34 : 0) - (urgency > 0.45 ? (urgency - 0.45) * 0.42 : 0);
+      5.65 + (this.speedBoostTimer > 0 ? 0.4 : 0) - (urgency > 0.5 ? (urgency - 0.5) * 0.28 : 0);
     this.camBaseZ = THREE.MathUtils.damp(this.camBaseZ, targetCamZ, 6.0, dt);
 
     let shakeX = 0;
     let shakeY = 0;
     if (this.shakeTimer > 0) {
       this.shakeTimer = Math.max(0, this.shakeTimer - dt);
-      shakeX = (Math.random() - 0.5) * this.shakeIntensity * 0.28;
-      shakeY = (Math.random() - 0.5) * this.shakeIntensity * 0.22;
+      shakeX = (Math.random() - 0.5) * this.shakeIntensity * 0.24;
+      shakeY = (Math.random() - 0.5) * this.shakeIntensity * 0.18;
     }
 
     this.camera.position.set(this.camBaseX + shakeX, this.camBaseY + shakeY, this.camBaseZ);
     _lookAt.set(
-      curveShiftX * 0.62 + this.playerX * 0.32,
-      0.92 + this.playerY * 0.45,
-      -8.5,
+      curveShiftX * 0.56 + this.playerX * 0.28,
+      1.05 + this.playerY * 0.28,
+      -13.5,
     );
-    this.camLookTarget.lerp(_lookAt, 1 - Math.exp(-12 * dt));
+    this.camLookTarget.lerp(_lookAt, 1 - Math.exp(-11 * dt));
     this.camera.lookAt(this.camLookTarget);
     this.camera.rotation.z = THREE.MathUtils.damp(
       this.camera.rotation.z,
-      -lean * 0.016 + curSample.yaw * 0.06,
+      -lean * 0.014 + curSample.yaw * 0.05,
       7.5,
       dt,
     );
@@ -2084,7 +2357,12 @@ export class KolkataRunnerEngine {
       const pts = 10 * (this.doubleTimer > 0 ? 2 : 1);
       this.score += pts;
       this.audio.playCoin();
-      this.spawnBurst(wx, wy, wz, '#FFD43B', 5);
+      this.spawnBurst(wx, wy, wz, '#FFE066', 7);
+      this.spawnRingPulse(wx, wy, wz, '#F5C438', 1.15, 0.24);
+      if (this.elapsed - this.lastCoinPopupAt > 0.24) {
+        this.lastCoinPopupAt = this.elapsed;
+        this.addPopup(wx, wy + 0.48, wz, `+${pts}`, '#FFE582');
+      }
       return;
     }
 
@@ -2105,41 +2383,76 @@ export class KolkataRunnerEngine {
       const earned = Math.round(f.points * mult);
       this.score += earned;
 
-      // Track Bengali food category combos!
-      const cat = this.getFoodCategory(f.id);
-      this.foodCatHistory.push(cat);
-      if (this.foodCatHistory.length > 6) this.foodCatHistory.shift();
-
-      let comboEvent: { label: string; bonus: number } | null = null;
-      if (
-        this.foodCatHistory.length === 6 &&
-        this.foodCatHistory.includes('sweet') &&
-        this.foodCatHistory.includes('savory')
-      ) {
-        comboEvent = { label: 'Kolkata Thali!', bonus: 250 };
-        this.foodCatHistory = [];
-      } else if (this.foodCatHistory.length >= 3) {
-        const last3 = this.foodCatHistory.slice(-3);
-        if (last3.every((c) => c === 'sweet')) {
-          comboEvent = { label: 'Mishti Trio!', bonus: 150 };
-          this.foodCatHistory = [];
-        } else if (last3.every((c) => c === 'savory')) {
-          comboEvent = { label: 'Street Feast!', bonus: 150 };
-          this.foodCatHistory = [];
+      // In Normal Play keep passive bonus combos unchanged; in Food Trail track dedicated 3-dish challenges
+      if (this.gameMode === 'food_trail') {
+        const challenge = getFoodTrailChallenge(this.trailStageIndex);
+        if (
+          challenge.targetFoods.includes(f.id) &&
+          !this.trailCollected.has(f.id)
+        ) {
+          this.trailCollected.add(f.id);
+          if (this.trailCollected.size >= 3) {
+            this.trailCompletedThisRun += 1;
+            const bonus = Math.round(challenge.bonusPoints * (this.doubleTimer > 0 ? 2 : 1));
+            this.score += bonus;
+            this.comboBonusPoints += bonus;
+            this.chaseDistance = Math.min(95, this.chaseDistance + 18);
+            const rewardCfg = POWERUPS[challenge.rewardPowerUp];
+            this.activatePowerUp(challenge.rewardPowerUp);
+            this.audio.playVictory();
+            this.spawnBurst(this.playerX, 1.4, 0, '#5CE0A8', 18);
+            this.spawnRingPulse(this.playerX, 0.9, 0, rewardCfg.color, 3.4, 0.62);
+            this.foodComboLabel = `Trail ${challenge.index} Complete! +${bonus}`;
+            this.foodComboTimer = 2.6;
+            this.toastText = `Reward: ${rewardCfg.name} activated`;
+            this.toastTimer = 2.6;
+            this.trailStageIndex += 1;
+            this.trailCollected.clear();
+            this.trailFoodsSinceTarget = 0;
+          } else {
+            this.audio.playMultiplierUp();
+            this.spawnRingPulse(wx, Math.max(0.22, wy - 0.1), wz, '#5CE0A8', 2.4, 0.42);
+            this.toastText = `Food Trail ${this.trailCollected.size}/3 · ${f.name}!`;
+            this.toastTimer = 1.6;
+          }
         }
-      }
+      } else {
+        // Normal Play passive food category combos
+        const cat = this.getFoodCategory(f.id);
+        this.foodCatHistory.push(cat);
+        if (this.foodCatHistory.length > 6) this.foodCatHistory.shift();
 
-      if (comboEvent) {
-        const b = Math.round(comboEvent.bonus * (this.doubleTimer > 0 ? 2 : 1));
-        this.score += b;
-        this.comboBonusPoints += b;
-        this.foodCombosCount += 1;
-        this.foodComboLabel = `${comboEvent.label} +${b}`;
-        this.foodComboTimer = 2.2;
-        this.chaseDistance = Math.min(95, this.chaseDistance + 9);
-        this.audio.playPowerUp();
-        this.spawnBurst(this.playerX, 1.35, 0, '#FFD43B', 14);
-        this.spawnRingPulse(this.playerX, 0.9, 0, '#FFD43B', 3.0, 0.52);
+        let comboEvent: { label: string; bonus: number } | null = null;
+        if (
+          this.foodCatHistory.length === 6 &&
+          this.foodCatHistory.includes('sweet') &&
+          this.foodCatHistory.includes('savory')
+        ) {
+          comboEvent = { label: 'Kolkata Thali!', bonus: 250 };
+          this.foodCatHistory = [];
+        } else if (this.foodCatHistory.length >= 3) {
+          const last3 = this.foodCatHistory.slice(-3);
+          if (last3.every((c) => c === 'sweet')) {
+            comboEvent = { label: 'Mishti Trio!', bonus: 150 };
+            this.foodCatHistory = [];
+          } else if (last3.every((c) => c === 'savory')) {
+            comboEvent = { label: 'Street Feast!', bonus: 150 };
+            this.foodCatHistory = [];
+          }
+        }
+
+        if (comboEvent) {
+          const b = Math.round(comboEvent.bonus * (this.doubleTimer > 0 ? 2 : 1));
+          this.score += b;
+          this.comboBonusPoints += b;
+          this.foodCombosCount += 1;
+          this.foodComboLabel = `${comboEvent.label} +${b}`;
+          this.foodComboTimer = 2.2;
+          this.chaseDistance = Math.min(95, this.chaseDistance + 9);
+          this.audio.playPowerUp();
+          this.spawnBurst(this.playerX, 1.35, 0, '#FFD43B', 14);
+          this.spawnRingPulse(this.playerX, 0.9, 0, '#FFD43B', 3.0, 0.52);
+        }
       }
 
       if (f.points >= this.topFoodPoints) {
@@ -2167,27 +2480,46 @@ export class KolkataRunnerEngine {
 
     if (item.kind === 'powerup' && item.powerUp) {
       const cfg = POWERUPS[item.powerUp];
-      this.powerUpsUsed += 1;
-      if (item.powerUp === 'magnet') {
-        this.magnetTimer = cfg.duration;
-        this.audio.playMagnetActivate();
-      } else if (item.powerUp === 'shield') {
-        this.shieldTimer = cfg.duration;
-        this.audio.playShieldActivate();
-      } else if (item.powerUp === 'speed') {
-        this.speedBoostTimer = cfg.duration;
-        this.audio.playSpeedBoost();
-      } else if (item.powerUp === 'double') {
-        this.doubleTimer = cfg.duration;
-        this.audio.playPowerUp();
-      } else if (item.powerUp === 'protect') {
-        this.protectTimer = cfg.duration;
-        this.audio.playShieldActivate();
-      }
+      this.activatePowerUp(item.powerUp);
       this.playerRig.triggerJoy();
-      this.spawnBurst(wx, wy, wz, cfg.color, 14);
-      this.spawnRingPulse(this.playerX, 0.35, 0, cfg.color, 3.0, 0.52);
-      this.addPopup(wx, wy + 0.85, 0, cfg.name, cfg.color);
+      this.collectFovPulse = Math.min(1.0, this.collectFovPulse + 0.65);
+      this.spawnBurst(wx, wy, wz, cfg.color, 16);
+      this.spawnRingPulse(this.playerX, 0.35, 0, cfg.color, 3.2, 0.54);
+      this.spawnRingPulse(this.playerX, 0.6, 0, '#FFFFFF', 2.0, 0.32);
+      const effectHint =
+        item.powerUp === 'magnet'
+          ? 'Pulls food & coins'
+          : item.powerUp === 'shield'
+            ? 'Blocks 1 hit'
+            : item.powerUp === 'speed'
+              ? 'Unstoppable dash!'
+              : item.powerUp === 'double'
+                ? '2× Points active!'
+                : 'Deflects obstacles';
+      this.addPopup(wx, wy + 0.85, 0, cfg.name, cfg.color, effectHint);
+      this.toastText = `${cfg.name} — ${effectHint}`;
+      this.toastTimer = 2.0;
+    }
+  }
+
+  private activatePowerUp(id: PowerUpId): void {
+    const cfg = POWERUPS[id];
+    this.powerUpsUsed += 1;
+    if (id === 'magnet') {
+      this.magnetTimer = cfg.duration;
+      this.audio.playMagnetActivate();
+    } else if (id === 'shield') {
+      this.shieldTimer = cfg.duration;
+      this.audio.playShieldActivate();
+    } else if (id === 'speed') {
+      this.speedBoostTimer = cfg.duration;
+      this.audio.playSpeedBoost();
+    } else if (id === 'double') {
+      this.doubleTimer = cfg.duration;
+      this.audio.playPowerUp();
+    } else if (id === 'protect') {
+      this.protectTimer = cfg.duration;
+      this.audio.playShieldActivate();
     }
   }
 
@@ -2541,10 +2873,39 @@ export class KolkataRunnerEngine {
         ? THREE.MathUtils.clamp(1 - (this.chaseDistance - 20) / 60, 0, 1)
         : 0;
 
+    const activeBest =
+      this.gameMode === 'food_trail'
+        ? this.foodTrailBestScore
+        : this.gameMode === 'boss_chase'
+          ? this.bossChaseBestScore
+          : this.bestScore;
+    const foodTrailState =
+      this.gameMode === 'food_trail'
+        ? buildFoodTrailHudState(
+            getFoodTrailChallenge(this.trailStageIndex),
+            this.trailCollected,
+            this.trailCompletedThisRun,
+          )
+        : null;
+    const bossChaseState =
+      this.gameMode === 'boss_chase'
+        ? buildBossChaseHudState({
+            distance: this.distance,
+            chaseDistance: this.chaseDistance,
+            wave: getBossWaveForDistance(this.distance),
+            escapesCount: this.bossEscapesCount,
+            narrowEscapes: this.bossNarrowEscapes,
+            victory: this.bossVictory,
+            line: this.bossLine,
+            achievements: this.bossAchievements,
+          })
+        : null;
+
     this.callbacks.onHudUpdate({
       screen: this.screen,
+      mode: this.gameMode,
       score: Math.round(this.score),
-      bestScore: Math.max(this.bestScore, Math.round(this.score)),
+      bestScore: Math.max(activeBest, Math.round(this.score)),
       distance: Math.round(this.distance),
       foodsCollected: this.foodsCollected,
       coins: this.coins,
@@ -2557,6 +2918,9 @@ export class KolkataRunnerEngine {
       foodComboLabel: this.foodComboLabel,
       comboBonusPoints: this.comboBonusPoints,
       foodCombosCount: this.foodCombosCount,
+      foodTrail: foodTrailState,
+      foodTrailCompleted: this.trailCompletedThisRun,
+      bossChase: bossChaseState,
       chaseDistance: Math.round(this.chaseDistance),
       chaseIntensity,
       pursuer: this.activePursuer,

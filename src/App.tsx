@@ -17,6 +17,7 @@ import { loadSavedData, recordRunResult, resetScores, saveData } from './game/st
 import {
   CharacterId,
   CostumeId,
+  GameMode,
   HudSnapshot,
   LOCATION_CONFIGS,
   LocationId,
@@ -39,6 +40,7 @@ export default function App() {
 
   const [hud, setHud] = useState<HudSnapshot>({
     screen: 'menu',
+    mode: 'normal',
     score: 0,
     bestScore: savedRef.current.highScore,
     distance: 0,
@@ -53,6 +55,9 @@ export default function App() {
     foodComboLabel: '',
     comboBonusPoints: 0,
     foodCombosCount: 0,
+    foodTrail: null,
+    foodTrailCompleted: 0,
+    bossChase: null,
     chaseDistance: 60,
     chaseIntensity: 0,
     pursuer: SHOPKEEPER_LIST[0],
@@ -104,8 +109,10 @@ export default function App() {
           },
         },
       );
-      // Sync persisted best score & costumes onto both hero rigs
+      // Sync persisted best scores (kept separate per mode) & costumes onto both hero rigs
       engine.setBestScore(savedRef.current.highScore);
+      engine.setFoodTrailBestScore(savedRef.current.foodTrailHighScore);
+      engine.setBossChaseBestScore(savedRef.current.bossChaseHighScore);
       engine.setCostume('bappa', savedRef.current.selectedCostumes.bappa);
       engine.setCostume('mili', savedRef.current.selectedCostumes.mili);
       engineRef.current = engine;
@@ -132,11 +139,21 @@ export default function App() {
     setShowSettings(false);
   }, []);
 
+  const handlePlayMode = useCallback(
+    (mode: GameMode) => {
+      closeAllModals();
+      engineRef.current?.setBestScore(savedRef.current.highScore);
+      engineRef.current?.setFoodTrailBestScore(savedRef.current.foodTrailHighScore);
+      engineRef.current?.setBossChaseBestScore(savedRef.current.bossChaseHighScore);
+      engineRef.current?.startGame(mode);
+    },
+    [closeAllModals],
+  );
+
   const handlePlay = useCallback(() => {
-    closeAllModals();
-    engineRef.current?.setBestScore(savedRef.current.highScore);
-    engineRef.current?.startGame();
-  }, [closeAllModals]);
+    const activeMode = engineRef.current?.getGameMode() ?? 'normal';
+    handlePlayMode(activeMode);
+  }, [handlePlayMode]);
 
   const handleSelectCharacter = useCallback((id: CharacterId) => {
     const next = { ...savedRef.current, selectedCharacter: id };
@@ -200,6 +217,8 @@ export default function App() {
     savedRef.current = next;
     setSaved(next);
     engineRef.current?.setBestScore(0);
+    engineRef.current?.setFoodTrailBestScore(0);
+    engineRef.current?.setBossChaseBestScore(0);
     engineRef.current?.setCostume('bappa', 'classic');
     engineRef.current?.setCostume('mili', 'classic');
   }, []);
@@ -223,7 +242,7 @@ export default function App() {
           selectedCharacter={saved.selectedCharacter}
           selectedLocation={selectedLocation}
           saved={saved}
-          onPlay={handlePlay}
+          onPlayMode={handlePlayMode}
           onOpenCharacters={() => {
             closeAllModals();
             engineRef.current?.setScreen('characters');
@@ -276,8 +295,9 @@ export default function App() {
         <PauseModal
           saved={saved}
           locationName={hud.location.name}
+          mode={hud.mode}
           onResume={() => engineRef.current?.togglePause()}
-          onRestart={handlePlay}
+          onRestart={() => handlePlayMode(hud.mode)}
           onMainMenu={() => {
             closeAllModals();
             engineRef.current?.setScreen('menu');
@@ -290,7 +310,7 @@ export default function App() {
         <GameOverModal
           hud={hud}
           saved={saved}
-          onRetry={handlePlay}
+          onRetry={() => handlePlayMode(hud.mode)}
           onMainMenu={() => {
             closeAllModals();
             engineRef.current?.setScreen('menu');

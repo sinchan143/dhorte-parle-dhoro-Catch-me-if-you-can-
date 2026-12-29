@@ -1,5 +1,7 @@
 export type GameScreen = 'menu' | 'characters' | 'playing' | 'paused' | 'gameover';
 
+export type GameMode = 'normal' | 'food_trail' | 'boss_chase';
+
 export type CharacterId = 'bappa' | 'mili';
 
 export type CostumeId = 'classic' | 'festive' | 'evening';
@@ -146,20 +148,70 @@ export interface ActivePowerUpState {
   color: string;
 }
 
+export interface FoodTrailChallenge {
+  index: number; // 1-based stage
+  title: string;
+  bengaliTitle: string;
+  targetFoods: [FoodId, FoodId, FoodId];
+  bonusPoints: number;
+  rewardPowerUp: PowerUpId;
+  speedScale: number;
+  gapScale: number;
+}
+
+export interface FoodTrailTargetItem {
+  foodId: FoodId;
+  name: string;
+  color: string;
+  collected: boolean;
+}
+
+export interface FoodTrailProgressState {
+  stageIndex: number;
+  title: string;
+  bengaliTitle: string;
+  targets: FoodTrailTargetItem[];
+  bonusPoints: number;
+  rewardPowerUp: PowerUpId;
+  rewardPowerUpName: string;
+  completedThisRun: number;
+}
+
+export interface BossChaseState {
+  bossName: string;
+  bossBengaliName: string;
+  bossTitle: string;
+  targetDistance: number;
+  progressPct: number;
+  intensityPct: number;
+  waveIndex: number;
+  waveLabel: string;
+  escapesCount: number;
+  narrowEscapes: number;
+  victory: boolean;
+  line: string;
+  achievements: string[];
+}
+
 export interface RunRecord {
   id: string;
+  mode?: GameMode;
   score: number;
   distance: number;
   foods: number;
   coins: number;
   nearMisses?: number;
   maxCombo?: number;
+  foodTrailCompleted?: number;
+  bossChaseVictory?: boolean;
+  bossChaseEscapes?: number;
   characterId: CharacterId;
   topFoodName: string;
   date: string;
 }
 
 export interface RunSummaryPayload {
+  mode: GameMode;
   score: number;
   distance: number;
   foods: number;
@@ -168,6 +220,9 @@ export interface RunSummaryPayload {
   obstaclesDodged: number;
   maxCombo: number;
   foodCombos: number;
+  foodTrailCompleted: number;
+  bossChaseVictory?: boolean;
+  bossChaseEscapes?: number;
   powerUpsUsed: number;
   comboBonusPoints: number;
   characterId: CharacterId;
@@ -201,6 +256,16 @@ export interface SavedData {
   totalPowerUps: number;
   bestFoodName: string;
   bestFoodPoints: number;
+  foodTrailHighScore: number;
+  foodTrailBestDistance: number;
+  foodTrailBestCompleted: number;
+  foodTrailTotalCompleted: number;
+  foodTrailRuns: number;
+  bossChaseHighScore: number;
+  bossChaseBestDistance: number;
+  bossChaseBestEscapes: number;
+  bossChaseWins: number;
+  bossChaseRuns: number;
   selectedCharacter: CharacterId;
   selectedCostumes: Record<CharacterId, CostumeId>;
   collectedFoods: Partial<Record<FoodId, number>>;
@@ -218,6 +283,7 @@ export interface SavedData {
 
 export interface HudSnapshot {
   screen: GameScreen;
+  mode: GameMode;
   score: number;
   bestScore: number;
   distance: number;
@@ -232,6 +298,9 @@ export interface HudSnapshot {
   foodComboLabel: string;
   comboBonusPoints: number;
   foodCombosCount: number;
+  foodTrail: FoodTrailProgressState | null;
+  foodTrailCompleted: number;
+  bossChase: BossChaseState | null;
   chaseDistance: number; // 0 = caught, 100 = far away
   chaseIntensity: number; // 0 = calm, 1 = very close
   pursuer: ShopkeeperConfig;

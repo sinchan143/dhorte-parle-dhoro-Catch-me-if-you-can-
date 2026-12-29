@@ -22,6 +22,16 @@ const DEFAULT_DATA: SavedData = {
   totalPowerUps: 0,
   bestFoodName: 'Rosogolla',
   bestFoodPoints: 0,
+  foodTrailHighScore: 0,
+  foodTrailBestDistance: 0,
+  foodTrailBestCompleted: 0,
+  foodTrailTotalCompleted: 0,
+  foodTrailRuns: 0,
+  bossChaseHighScore: 0,
+  bossChaseBestDistance: 0,
+  bossChaseBestEscapes: 0,
+  bossChaseWins: 0,
+  bossChaseRuns: 0,
   selectedCharacter: 'bappa',
   selectedCostumes: { bappa: 'classic', mili: 'classic' },
   collectedFoods: {},
@@ -41,15 +51,35 @@ function clamp01(v: unknown, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : fallback;
 }
 
+function nonNegNum(v: unknown, fallback = 0): number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallback;
+}
+
 export function loadSavedData(): SavedData {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_DATA, selectedCostumes: { ...DEFAULT_DATA.selectedCostumes }, collectedFoods: {} };
+    if (!raw) {
+      return {
+        ...DEFAULT_DATA,
+        selectedCostumes: { ...DEFAULT_DATA.selectedCostumes },
+        collectedFoods: {},
+      };
+    }
     const parsed = JSON.parse(raw) as Partial<SavedData>;
     const today = getTodayKey();
     return {
       ...DEFAULT_DATA,
       ...parsed,
+      foodTrailHighScore: nonNegNum(parsed.foodTrailHighScore),
+      foodTrailBestDistance: nonNegNum(parsed.foodTrailBestDistance),
+      foodTrailBestCompleted: nonNegNum(parsed.foodTrailBestCompleted),
+      foodTrailTotalCompleted: nonNegNum(parsed.foodTrailTotalCompleted),
+      foodTrailRuns: nonNegNum(parsed.foodTrailRuns),
+      bossChaseHighScore: nonNegNum(parsed.bossChaseHighScore),
+      bossChaseBestDistance: nonNegNum(parsed.bossChaseBestDistance),
+      bossChaseBestEscapes: nonNegNum(parsed.bossChaseBestEscapes),
+      bossChaseWins: nonNegNum(parsed.bossChaseWins),
+      bossChaseRuns: nonNegNum(parsed.bossChaseRuns),
       masterVolume: clamp01(parsed.masterVolume, DEFAULT_DATA.masterVolume),
       musicVolume: clamp01(parsed.musicVolume, DEFAULT_DATA.musicVolume),
       sfxVolume: clamp01(parsed.sfxVolume, DEFAULT_DATA.sfxVolume),
@@ -72,7 +102,11 @@ export function loadSavedData(): SavedData {
       unlockedAchievements: Array.isArray(parsed.unlockedAchievements) ? parsed.unlockedAchievements : [],
     };
   } catch {
-    return { ...DEFAULT_DATA, selectedCostumes: { ...DEFAULT_DATA.selectedCostumes }, collectedFoods: {} };
+    return {
+      ...DEFAULT_DATA,
+      selectedCostumes: { ...DEFAULT_DATA.selectedCostumes },
+      collectedFoods: {},
+    };
   }
 }
 
@@ -90,18 +124,22 @@ export function recordRunResult(
 ): { next: SavedData; isNewHighScore: boolean; unlockedLabels: string[]; bonusPoints: number } {
   const entry: RunRecord = {
     id: `${Date.now()}`,
+    mode: run.mode,
     score: run.score,
     distance: Math.round(run.distance),
     foods: run.foods,
     coins: run.coins,
     nearMisses: run.nearMisses,
     maxCombo: run.maxCombo,
+    foodTrailCompleted: run.foodTrailCompleted,
+    bossChaseVictory: run.bossChaseVictory,
+    bossChaseEscapes: run.bossChaseEscapes,
     characterId: run.characterId,
     topFoodName: run.topFoodName,
     date: new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }),
   };
 
-  // Merge per-dish counts into Food Collection Book
+  // Merge per-dish counts into shared Food Collection Book
   const mergedFoods: Partial<Record<FoodId, number>> = { ...prev.collectedFoods };
   if (run.foodCounts) {
     for (const [k, count] of Object.entries(run.foodCounts)) {
@@ -109,6 +147,66 @@ export function recordRunResult(
       const n = typeof count === 'number' && Number.isFinite(count) ? count : 0;
       if (n > 0) mergedFoods[fid] = (mergedFoods[fid] ?? 0) + n;
     }
+  }
+
+  // Strictly keep scoring, best records & run counts separated per game mode
+  if (run.mode === 'boss_chase') {
+    const escapes = run.bossChaseEscapes ?? 0;
+    const isNewBossRecord = run.score > prev.bossChaseHighScore && run.score > 0;
+    const next: SavedData = {
+      ...prev,
+      totalDistance: prev.totalDistance + Math.round(run.distance),
+      totalFoods: prev.totalFoods + run.foods,
+      totalCoins: prev.totalCoins + run.coins,
+      totalNearMisses: prev.totalNearMisses + run.nearMisses,
+      totalPowerUps: prev.totalPowerUps + run.powerUpsUsed,
+      bestFoodName:
+        run.topFoodPoints > prev.bestFoodPoints ? run.topFoodName : prev.bestFoodName,
+      bestFoodPoints: Math.max(prev.bestFoodPoints, run.topFoodPoints),
+      bossChaseHighScore: Math.max(prev.bossChaseHighScore, run.score),
+      bossChaseBestDistance: Math.max(prev.bossChaseBestDistance, Math.round(run.distance)),
+      bossChaseBestEscapes: Math.max(prev.bossChaseBestEscapes, escapes),
+      bossChaseWins: prev.bossChaseWins + (run.bossChaseVictory ? 1 : 0),
+      bossChaseRuns: prev.bossChaseRuns + 1,
+      collectedFoods: mergedFoods,
+      recentRuns: [entry, ...prev.recentRuns].slice(0, 8),
+    };
+    saveData(next);
+    return {
+      next,
+      isNewHighScore: isNewBossRecord,
+      unlockedLabels: [],
+      bonusPoints: 0,
+    };
+  }
+
+  if (run.mode === 'food_trail') {
+    const isNewTrailRecord = run.score > prev.foodTrailHighScore && run.score > 0;
+    const next: SavedData = {
+      ...prev,
+      totalDistance: prev.totalDistance + Math.round(run.distance),
+      totalFoods: prev.totalFoods + run.foods,
+      totalCoins: prev.totalCoins + run.coins,
+      totalNearMisses: prev.totalNearMisses + run.nearMisses,
+      totalPowerUps: prev.totalPowerUps + run.powerUpsUsed,
+      bestFoodName:
+        run.topFoodPoints > prev.bestFoodPoints ? run.topFoodName : prev.bestFoodName,
+      bestFoodPoints: Math.max(prev.bestFoodPoints, run.topFoodPoints),
+      foodTrailHighScore: Math.max(prev.foodTrailHighScore, run.score),
+      foodTrailBestDistance: Math.max(prev.foodTrailBestDistance, Math.round(run.distance)),
+      foodTrailBestCompleted: Math.max(prev.foodTrailBestCompleted, run.foodTrailCompleted),
+      foodTrailTotalCompleted: prev.foodTrailTotalCompleted + run.foodTrailCompleted,
+      foodTrailRuns: prev.foodTrailRuns + 1,
+      collectedFoods: mergedFoods,
+      recentRuns: [entry, ...prev.recentRuns].slice(0, 8),
+    };
+    saveData(next);
+    return {
+      next,
+      isNewHighScore: isNewTrailRecord,
+      unlockedLabels: [],
+      bonusPoints: 0,
+    };
   }
 
   const baseNext: SavedData = {
@@ -169,6 +267,16 @@ export function resetScores(prev: SavedData): SavedData {
     totalPowerUps: 0,
     bestFoodName: 'Rosogolla',
     bestFoodPoints: 0,
+    foodTrailHighScore: 0,
+    foodTrailBestDistance: 0,
+    foodTrailBestCompleted: 0,
+    foodTrailTotalCompleted: 0,
+    foodTrailRuns: 0,
+    bossChaseHighScore: 0,
+    bossChaseBestDistance: 0,
+    bossChaseBestEscapes: 0,
+    bossChaseWins: 0,
+    bossChaseRuns: 0,
     collectedFoods: {},
     dailyDate: getTodayKey(),
     dailyCompleted: [],

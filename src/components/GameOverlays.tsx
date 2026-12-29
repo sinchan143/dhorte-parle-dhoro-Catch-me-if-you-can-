@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { Award, Home, Keyboard, Play, RotateCcw, Smartphone, Trash2, X } from 'lucide-react';
 import { computeMissionStates } from '../game/missions';
-import { HudSnapshot, SavedData } from '../game/types';
+import { GameMode, HudSnapshot, SavedData } from '../game/types';
 
 interface PauseModalProps {
   saved: SavedData;
   locationName: string;
+  mode: GameMode;
   onResume: () => void;
   onRestart: () => void;
   onMainMenu: () => void;
@@ -15,6 +16,7 @@ interface PauseModalProps {
 export function PauseModal({
   saved,
   locationName,
+  mode,
   onResume,
   onRestart,
   onMainMenu,
@@ -28,7 +30,12 @@ export function PauseModal({
       <div className="kolkata-panel panel-enter w-full max-w-md rounded-2xl p-6">
         <h2 className="font-display text-2xl font-bold text-[#FFE39A]">Paused</h2>
         <p className="mt-0.5 text-xs text-[#CBB592]">
-          Catch your breath on {locationName}
+          {mode === 'food_trail'
+            ? 'Kolkata Food Trail'
+            : mode === 'boss_chase'
+              ? 'Kolkata Boss Chase'
+              : 'Normal Play'}{' '}
+          · {locationName}
         </p>
 
         <div className="mt-5 space-y-4">
@@ -131,10 +138,16 @@ export function GameOverModal({
   onMainMenu,
   onOpenMissions,
 }: GameOverModalProps) {
-  const activeMissions = computeMissionStates(saved)
-    .filter((m) => !m.completed)
-    .sort((a, b) => b.progress / b.target - a.progress / a.target)
-    .slice(0, 2);
+  const isFoodTrail = hud.mode === 'food_trail';
+  const isBossChase = hud.mode === 'boss_chase';
+  const isBossVictory = isBossChase && Boolean(hud.bossChase?.victory);
+  const activeMissions =
+    isFoodTrail || isBossChase
+      ? []
+      : computeMissionStates(saved)
+          .filter((m) => !m.completed)
+          .sort((a, b) => b.progress / b.target - a.progress / a.target)
+          .slice(0, 2);
 
   return (
     <div
@@ -142,53 +155,157 @@ export function GameOverModal({
       style={{ background: 'linear-gradient(to left, rgba(16,9,4,0.82), rgba(16,9,4,0.16))' }}
     >
       <div className="kolkata-panel panel-enter kolkata-scroll max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl p-6">
-        <div className="text-xs font-semibold text-[#E8A054]">
-          Caught by {hud.pursuer.name} ·{' '}
-          <span className="font-bangla">{hud.pursuer.bengaliName}</span>
+        <div
+          className={`text-xs font-semibold ${
+            isFoodTrail
+              ? 'text-[#7BE8BE]'
+              : isBossVictory
+                ? 'text-[#7BE8BE]'
+                : isBossChase
+                  ? 'text-[#FF9D8E]'
+                  : 'text-[#E8A054]'
+          }`}
+        >
+          {isFoodTrail
+            ? 'Kolkata Food Trail'
+            : isBossChase
+              ? `Kolkata Boss Chase · ${isBossVictory ? 'Escaped' : 'Caught by'}`
+              : 'Normal Play'}{' '}
+          {!isBossVictory && (
+            <>
+              {!isBossChase ? '· Caught by ' : ''}
+              {hud.pursuer.name} ·{' '}
+              <span className="font-bangla">{hud.pursuer.bengaliName}</span>
+            </>
+          )}
+          {isBossVictory && (
+            <>
+              {hud.bossChase?.bossName ?? 'Boro Kaku'} ·{' '}
+              <span className="font-bangla">
+                {hud.bossChase?.bossBengaliName ?? 'বড় কাকু'}
+              </span>
+            </>
+          )}
         </div>
-        <h2 className="font-bangla mt-1 text-4xl text-[#FFE39A]">ধরা পড়ে গেছ!</h2>
+        <h2 className="font-bangla mt-1 text-4xl text-[#FFE39A]">
+          {isBossVictory ? 'পালিয়ে গেছ!' : 'ধরা পড়ে গেছ!'}
+        </h2>
+        {isBossVictory && (
+          <p className="font-display mt-0.5 text-sm font-bold text-[#9EF5D2]">
+            You Escaped {hud.bossChase?.bossName ?? 'Boro Kaku'}!
+          </p>
+        )}
         <p className="mt-1 text-xs italic text-[#E2D0B2]">
-          “{hud.caughtReason || hud.pursuer.catchphrase}”
+          “{hud.caughtReason || hud.bossChase?.line || hud.pursuer.catchphrase}”
         </p>
 
         {hud.isNewHighScore && (
           <div className="mt-3 rounded-lg bg-[#E5A625]/20 px-3 py-1.5 text-xs font-bold text-[#FFD95C]">
-            New Personal Record!
+            {isFoodTrail
+              ? 'New Food Trail Record!'
+              : isBossChase
+                ? 'New Boss Chase Record!'
+                : 'New Personal Record!'}
           </div>
         )}
 
         <div className="mt-4 grid grid-cols-2 gap-2.5 text-left">
           <div className="rounded-xl bg-black/30 p-3">
-            <div className="text-[11px] text-[#CBB592]">Final Score</div>
+            <div className="text-[11px] text-[#CBB592]">
+              {isFoodTrail
+                ? 'Trail Score'
+                : isBossChase
+                  ? 'Boss Chase Score'
+                  : 'Final Score'}
+            </div>
             <div className="tabular-nums font-display mt-0.5 text-2xl font-bold text-[#FFE39A]">
               {hud.score.toLocaleString()}
             </div>
           </div>
           <div className="rounded-xl bg-black/30 p-3">
-            <div className="text-[11px] text-[#CBB592]">Distance Covered</div>
-            <div className="tabular-nums font-display mt-0.5 text-2xl font-bold text-[#FFF2D6]">
-              {hud.distance} m
+            <div className="text-[11px] text-[#CBB592]">
+              {isFoodTrail
+                ? 'Challenges Done'
+                : isBossChase
+                  ? 'Escape Distance'
+                  : 'Distance Covered'}
             </div>
+            <div
+              className={`tabular-nums font-display mt-0.5 text-2xl font-bold ${
+                isFoodTrail || isBossVictory
+                  ? 'text-[#7BE8BE]'
+                  : isBossChase
+                    ? 'text-[#FFC0B5]'
+                    : 'text-[#FFF2D6]'
+              }`}
+            >
+              {isFoodTrail
+                ? hud.foodTrailCompleted
+                : isBossChase
+                  ? `${Math.min(hud.distance, hud.bossChase?.targetDistance ?? 1000)} / ${hud.bossChase?.targetDistance ?? 1000} m`
+                  : `${hud.distance} m`}
+            </div>
+            {isFoodTrail && (
+              <div className="mt-0.5 text-[11px] text-[#B8DDD0]">
+                Best: {saved.foodTrailBestCompleted} · {hud.distance} m
+              </div>
+            )}
+            {isBossChase && (
+              <div className="mt-0.5 text-[11px] text-[#E6BEB7]">
+                {isBossVictory
+                  ? 'Cleared all 4 waves'
+                  : `Reached Wave ${hud.bossChase?.waveIndex ?? 1}/4`}
+              </div>
+            )}
           </div>
           <div className="rounded-xl bg-black/30 p-3">
-            <div className="text-[11px] text-[#CBB592]">Food Collected</div>
+            <div className="text-[11px] text-[#CBB592]">
+              {isBossChase ? 'Escapes' : 'Food Collected'}
+            </div>
             <div className="tabular-nums mt-0.5 text-lg font-bold text-[#FFF2D6]">
-              {hud.foodsCollected} dishes
+              {isBossChase
+                ? `${hud.bossChase?.escapesCount ?? 0} total`
+                : `${hud.foodsCollected} dishes`}
             </div>
             <div className="mt-0.5 truncate text-[11px] text-[#D7C3A4]">
-              Top: {hud.topFoodName}
+              {isBossChase
+                ? `Narrow escapes: ${hud.bossChase?.narrowEscapes ?? 0}`
+                : `Top: ${hud.topFoodName}`}
             </div>
           </div>
           <div className="rounded-xl bg-black/30 p-3">
-            <div className="text-[11px] text-[#CBB592]">Near-Miss Bonus</div>
+            <div className="text-[11px] text-[#CBB592]">
+              {isBossChase ? 'Boss Chase Record' : 'Near-Miss Bonus'}
+            </div>
             <div className="tabular-nums mt-0.5 text-lg font-bold text-[#F5C52C]">
-              {hud.nearMissCount} close {hud.nearMissCount === 1 ? 'call' : 'calls'}
+              {isBossChase
+                ? `${saved.bossChaseWins} ${saved.bossChaseWins === 1 ? 'win' : 'wins'}`
+                : `${hud.nearMissCount} close ${hud.nearMissCount === 1 ? 'call' : 'calls'}`}
             </div>
             <div className="tabular-nums text-[11px] text-[#D7C3A4]">
-              Dodged: {hud.obstaclesDodged} · Max ×{hud.maxCombo}
+              {isBossChase
+                ? `Best: ${saved.bossChaseBestDistance} m · ${saved.bossChaseBestEscapes} esc`
+                : `Dodged: ${hud.obstaclesDodged} · Max ×${hud.maxCombo}`}
             </div>
           </div>
         </div>
+
+        {/* Boss Chase Escape Achievements */}
+        {isBossChase && (hud.bossChase?.achievements.length ?? 0) > 0 && (
+          <div className="mt-3 rounded-xl border border-[#D95B4A]/45 bg-[#3D1A18]/65 px-3.5 py-2.5 text-xs text-[#FFE0D9]">
+            <div className="mb-1.5 text-[11px] font-semibold text-[#FFA494]">
+              Escape Achievements
+            </div>
+            <div className="space-y-1">
+              {hud.bossChase!.achievements.map((ach) => (
+                <div key={ach} className="flex items-center gap-1.5 font-medium">
+                  <Award className="h-3.5 w-3.5 shrink-0 text-[#F5C52C]" />
+                  <span>{ach}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Newly unlocked rewards */}
         {hud.unlockedThisRun.length > 0 && (
@@ -237,7 +354,13 @@ export function GameOverModal({
 
         <div className="mt-3 flex justify-between text-[11px] text-[#CBB592]">
           <span className="tabular-nums">Coins +{hud.coins}</span>
-          <span className="tabular-nums">Personal Best: {saved.highScore.toLocaleString()}</span>
+          <span className="tabular-nums">
+            {isFoodTrail
+              ? `Food Trail Best: ${saved.foodTrailHighScore.toLocaleString()}`
+              : isBossChase
+                ? `Boss Chase Best: ${saved.bossChaseHighScore.toLocaleString()}`
+                : `Personal Best: ${saved.highScore.toLocaleString()}`}
+          </span>
         </div>
 
         <div className="mt-5 flex gap-2.5">

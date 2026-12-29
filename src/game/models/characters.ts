@@ -1846,3 +1846,221 @@ export function createShopkeeper(
     { isChild: false, isPursuer: true, hipHeight: 0.675 },
   );
 }
+
+/**
+ * Distinctive imposing animated Boss Shopkeeper ("Boro Kaku") for Kolkata Boss Chase mode.
+ * Reuses clean sculpted facial/body anatomy at 1.18x heroic boss scale with royal crimson-gold
+ * panjabi, spectacles, checkered gamcha, oversized brass khunti/ladle, and subtle ground ring.
+ */
+export function createBossShopkeeper(texLib: TextureLibrary): ArticulatedCharacter {
+  const root = new THREE.Group();
+  root.name = 'shopkeeper_boss_boro_kaku';
+
+  const shadowDisc = createShadowDisc(texLib.contactShadow, 0.84);
+  root.add(shadowDisc);
+
+  // Subtle crimson boss-presence ground ring (comfortable opacity, zero harsh glare)
+  const bossRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.62, 0.78, 32),
+    new THREE.MeshBasicMaterial({
+      color: '#C83B32',
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  bossRing.rotation.x = -Math.PI / 2;
+  bossRing.position.y = 0.025;
+  bossRing.name = 'boss_ground_ring';
+  root.add(bossRing);
+
+  const bodyPivot = new THREE.Group();
+  bodyPivot.scale.setScalar(1.18);
+  root.add(bodyPivot);
+  const torso = new THREE.Group();
+  bodyPivot.add(torso);
+  const head = new THREE.Group();
+  head.position.set(0, 0.67, 0);
+  torso.add(head);
+
+  const skinColor = '#B57B54';
+  const skinMat = makeSkinMat(skinColor);
+  const hairMat = makeMat('#242120', 0.52);
+  const kurtaMat = makeMat('#9E1F26', 0.82, 0.02, undefined, texLib.fabricWeaveBump, 0.007);
+  const goldTrimMat = makeMat('#E5B942', 0.34, 0.62);
+  const dhotiMat = makeMat('#F2EFE8', 0.88, 0.01, undefined, texLib.fabricWeaveBump, 0.005);
+  const gamchaMat = makeMat('#FFFFFF', 0.86, 0.01, texLib.gamchaCheck, texLib.fabricWeaveBump, 0.006);
+
+  const belly = new THREE.Mesh(new THREE.SphereGeometry(0.32, 18, 14), kurtaMat);
+  belly.scale.set(1.08, 1.05, 0.94);
+  belly.position.set(0, 0.27, 0.03);
+  belly.castShadow = true;
+  torso.add(belly);
+
+  const shoulders = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.27, 0.28, 16), kurtaMat);
+  shoulders.scale.set(1.22, 1, 0.88);
+  shoulders.position.set(0, 0.45, 0);
+  shoulders.castShadow = true;
+  torso.add(shoulders);
+
+  // Ceremonial gold collar & placket trim distinguishing the boss from regular shopkeepers
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.115, 0.018, 8, 18), goldTrimMat);
+  collar.rotation.x = Math.PI / 2;
+  collar.position.set(0, 0.56, 0.01);
+  torso.add(collar);
+  const placket = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.3, 0.03), goldTrimMat);
+  placket.position.set(0, 0.41, 0.245);
+  torso.add(placket);
+  const waistSash = new THREE.Mesh(new THREE.CylinderGeometry(0.295, 0.305, 0.075, 18), goldTrimMat);
+  waistSash.scale.set(1.08, 1, 0.95);
+  waistSash.position.set(0, 0.14, 0.02);
+  torso.add(waistSash);
+
+  const dhotiHips = new THREE.Mesh(new THREE.CylinderGeometry(0.265, 0.285, 0.28, 16), dhotiMat);
+  dhotiHips.scale.set(1.1, 1, 0.9);
+  dhotiHips.position.y = 0.05;
+  dhotiHips.castShadow = true;
+  bodyPivot.add(dhotiHips);
+
+  // Dramatic checkered gamcha shawl across shoulder
+  const gamcha = new THREE.Group();
+  gamcha.position.set(-0.25, 0.57, 0.04);
+  const gTop = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.05, 0.36), gamchaMat);
+  gamcha.add(gTop);
+  const gFront = new THREE.Mesh(new THREE.BoxGeometry(0.125, 0.42, 0.035), gamchaMat);
+  gFront.position.set(0, -0.21, 0.17);
+  gamcha.add(gFront);
+  torso.add(gamcha);
+
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.095, 0.12, 12), skinMat);
+  neck.position.y = 0.57;
+  neck.receiveShadow = false;
+  torso.add(neck);
+
+  const { eyeL, eyeR } = buildSculptedHumanHead(head, skinColor, {
+    isChild: false,
+    moustache: true,
+    angryBrows: true,
+    glasses: true,
+    smile: false,
+  });
+
+  const hair = buildFittedHairCap(hairMat, {
+    frontY: 0.142,
+    templeY: 0.104,
+    backY: -0.035,
+    thickness: 0.015,
+    recedeCrown: true,
+  });
+  addHairPart(head, hair);
+
+  // Festive crimson-gold boss headband/tilt cap rim for instant long-range readability
+  const bossCap = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.145, 0.16, 0.09, 18),
+    makeMat('#7E161C', 0.78),
+  );
+  bossCap.position.set(0, 0.165, -0.01);
+  head.add(bossCap);
+  const capBand = new THREE.Mesh(
+    new THREE.TorusGeometry(0.153, 0.014, 8, 22),
+    goldTrimMat,
+  );
+  capBand.rotation.x = Math.PI / 2;
+  capBand.position.set(0, 0.132, -0.01);
+  head.add(capBand);
+
+  const buildArm = (side: -1 | 1) => {
+    const arm = new THREE.Group();
+    arm.position.set(side * 0.305, 0.48, 0);
+    const sleeve = makeTaperedLimb(0.084, 0.08, 0.072, 0.18, kurtaMat, 12);
+    arm.add(sleeve);
+    const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.072, 0.012, 6, 14), goldTrimMat);
+    cuff.rotation.x = Math.PI / 2;
+    cuff.position.y = -0.17;
+    arm.add(cuff);
+    const forearm = new THREE.Group();
+    forearm.position.y = -0.21;
+    const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.056, 8, 6), skinMat);
+    forearm.add(elbow);
+    const foreMesh = makeTaperedLimb(0.058, 0.056, 0.045, 0.24, skinMat, 12);
+    forearm.add(foreMesh);
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.054, 10, 8), skinMat);
+    hand.position.y = -0.24;
+    forearm.add(hand);
+    arm.add(forearm);
+    torso.add(arm);
+    return { arm, forearm };
+  };
+  const aL = buildArm(-1);
+  const aR = buildArm(1);
+
+  // Oversized golden-brass giant ladle ("khunti") waved overhead during chase
+  const brassMat = makeMat('#E5B53A', 0.24, 0.88);
+  const utensil = new THREE.Group();
+  utensil.position.set(0, -0.24, 0.06);
+  utensil.rotation.x = 0.72;
+  const handle = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.019, 0.019, 0.64, 8),
+    makeMat('#5A341A', 0.72),
+  );
+  handle.position.y = 0.26;
+  utensil.add(handle);
+  const ladle = new THREE.Mesh(
+    new THREE.SphereGeometry(0.115, 12, 9, 0, Math.PI * 2, Math.PI * 0.36, Math.PI * 0.64),
+    brassMat,
+  );
+  ladle.position.y = 0.6;
+  utensil.add(ladle);
+  aR.forearm.add(utensil);
+
+  const chappalMat = makeMat('#4A2816', 0.68);
+  const buildLeg = (side: -1 | 1) => {
+    const leg = new THREE.Group();
+    leg.position.set(side * 0.132, -0.02, 0);
+    const thigh = makeTaperedLimb(0.098, 0.094, 0.08, 0.34, dhotiMat, 12);
+    leg.add(thigh);
+    const shin = new THREE.Group();
+    shin.position.y = -0.34;
+    const knee = new THREE.Mesh(new THREE.SphereGeometry(0.068, 8, 6), skinMat);
+    shin.add(knee);
+    const calf = makeTaperedLimb(0.07, 0.066, 0.052, 0.28, skinMat, 12);
+    shin.add(calf);
+    const foot = new THREE.Group();
+    foot.position.set(0, -0.29, 0.02);
+    const sole = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.055, 0.25), chappalMat);
+    sole.position.set(0, 0, 0.03);
+    foot.add(sole);
+    shin.add(foot);
+    leg.add(shin);
+    bodyPivot.add(leg);
+    return { leg, shin, foot };
+  };
+  const lL = buildLeg(-1);
+  const lR = buildLeg(1);
+
+  return attachSprintAnimation(
+    {
+      root,
+      bodyPivot,
+      torso,
+      head,
+      leftArm: aL.arm,
+      rightArm: aR.arm,
+      leftForearm: aL.forearm,
+      rightForearm: aR.forearm,
+      leftLeg: lL.leg,
+      rightLeg: lR.leg,
+      leftShin: lL.shin,
+      rightShin: lR.shin,
+      leftFoot: lL.foot,
+      rightFoot: lR.foot,
+      secondaryA: gamcha,
+      secondaryB: utensil,
+      shadowDisc,
+    },
+    eyeL,
+    eyeR,
+    { isChild: false, isPursuer: true, hipHeight: 0.675 * 1.18 },
+  );
+}
